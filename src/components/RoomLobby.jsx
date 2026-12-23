@@ -2,11 +2,17 @@ import { useEffect, useState } from 'react'
 import Avatar from './Avatar.jsx'
 
 const ROUND_OPTIONS = [2, 3, 5, 7]
-const TIME_OPTIONS = [60, 80, 100, 120]
+const TIME_OPTIONS = [45]
 const MAX_PLAYER_OPTIONS = [4, 6, 8, 10, 12]
 const WORD_COUNT_OPTIONS = [2, 3, 4]
 const HINT_OPTIONS = [0, 1, 2, 3]
 const LANGUAGES = ['English', 'Hinglish-Fun']
+const MODE_VALUES = {
+  Classic: 'classic',
+  Chaos: 'chaos',
+  Imposter: 'imposter',
+  'Pass the Prompt': 'passPrompt',
+}
 
 function inviteLink(code) {
   try {
@@ -35,7 +41,8 @@ export default function RoomLobby({
 
   const isHost = room.hostId === youId
   const enoughPlayers = room.players.length >= 2
-  const settings = room.settings
+  const settings = room.settings ?? {}
+  const imposterNeedsMore = (settings.mode ?? 'classic') === 'imposter' && room.players.length < 3
 
   // A fresh room starts with its own custom word text.
   useEffect(() => {
@@ -104,6 +111,21 @@ export default function RoomLobby({
       </p>
 
       <div className="settings-grid">
+        <label className="settings-field">
+          <span>Mode</span>
+          <select
+            value={settings.mode ?? 'classic'}
+            disabled={!isHost}
+            onChange={(event) => update({ mode: event.target.value })}
+          >
+            {Object.entries(MODE_VALUES).map(([label, value]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+
         <label className="settings-field">
           <span>Rounds</span>
           <select
@@ -250,13 +272,16 @@ export default function RoomLobby({
             type="button"
             className="button primary start-button"
             onClick={onStart}
-            disabled={!enoughPlayers || !connected}
+            disabled={!enoughPlayers || imposterNeedsMore || !connected}
           >
             Start Game
           </button>
           {enoughPlayers ? null : (
             <p className="hint">You need at least 2 players to start.</p>
           )}
+          {imposterNeedsMore ? (
+            <p className="hint">Imposter requires at least 3 players ({room.players.length}/3 joined).</p>
+          ) : null}
         </>
       ) : (
         <p className="hint waiting">Waiting for the host to start the game…</p>

@@ -140,10 +140,15 @@ function floodFill(canvas, xRatio, yRatio, color) {
   ctx.putImageData(image, 0, 0)
 }
 
-const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw = false }, ref) {
+const CanvasBoard = forwardRef(function CanvasBoard(
+  { socket, roomCode, canDraw = false, isDrawer = false, modifier = null, turnKey = '' },
+  ref,
+) {
   const canvasRef = useRef(null)
   const sourceRef = useRef(null)
   const strokesRef = useRef([])
+  const strokeTimersRef = useRef(new Map())
+  const scheduledStrokesRef = useRef(new Set())
   const lastPointRef = useRef(null)
   const drawingRef = useRef(false)
   const strokeIdRef = useRef(null)
@@ -151,6 +156,14 @@ const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw 
   const [color, setColor] = useState(COLORS[0])
   const [size, setSize] = useState(SIZES[1].value)
   const [tool, setTool] = useState('pen')
+  const [blackoutDark, setBlackoutDark] = useState(false)
+  const [oneLineLocked, setOneLineLocked] = useState(false)
+  const modifierId = modifier?.id ?? null
+  const isInvisibleInk = canDraw && modifierId === 'invisible_ink'
+  const isMirror = modifierId === 'mirror'
+  // Blackout Flash only affects guessers and spectators, never the drawer.
+  const isBlackout = !isDrawer && modifierId === 'blackout'
+  const isOneLine = canDraw && modifierId === 'one_line'
 
   const getSource = useCallback(() => {
     if (!sourceRef.current) {
@@ -177,6 +190,31 @@ const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw 
     ctx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT)
     return ctx
   }, [getSource])
+
+  // A new turn clears the One Line lock.
+  useEffect(() => {
+    setOneLineLocked(false)
+  }, [turnKey])
+
+  // Blackout Flash: darken the canvas for a moment, then flash it visible.
+  useEffect(() => {
+    if (!isBlackout) {
+      setBlackoutDark(false)
+      return undefined
+    }
+    let dark = true
+    let timer = null
+    setBlackoutDark(true)
+    const tick = () => {
+      dark = !dark
+      setBlackoutDark(dark)
+      timer = setTimeout(tick, dark ? 2200 : 600)
+    }
+    timer = setTimeout(tick, 2200)
+    return () => {
+      if (timer) clearTimeout(timer)
+    }
+  }, [isBlackout, turnKey])
 
   // Let the parent take a small JPEG snapshot of the finished drawing.
   // 480x360 keeps the share payload tiny so every device can show it later.
@@ -261,6 +299,30 @@ const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw 
     render()
   }, [getSource, render, resetSource])
 
+  const expireStroke = useCallback(
+    (strokeId) => {
+      if (!strokeId) return
+      strokesRef.current = strokesRef.current.filter((stroke) => stroke.strokeId !== strokeId)
+      scheduledStrokesRef.current.delete(strokeId)
+      const timer = strokeTimersRef.current.get(strokeId)
+      if (timer) clearTimeout(timer)
+      strokeTimersRef.current.delete(strokeId)
+      replayAll()
+    },
+    [replayAll],
+  )
+
+  const scheduleInvisibleFade = useCallback(
+    (strokeId) => {
+      if (!isInvisibleInk || !strokeId) return
+      if (scheduledStrokesRef.current.has(strokeId)) return
+      scheduledStrokesRef.current.add(strokeId)
+      const timer = setTimeout(() => expireStroke(strokeId), 1500)
+      strokeTimersRef.current.set(strokeId, timer)
+    },
+    [isInvisibleInk, expireStroke],
+  )
+
   // Paint one new stroke on the screen without a full replay.
   const paintLiveStroke = useCallback(
     (stroke) => {
@@ -299,7 +361,20 @@ const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw 
   useEffect(() => {
     strokesRef.current = []
     replayAll()
+    return () => {
+      for (const timer of strokeTimersRef.current.values()) clearTimeout(timer)
+      strokeTimersRef.current.clear()
+      scheduledStrokesRef.current.clear()
+    }
   }, [roomCode, replayAll])
+
+  useEffect(() => {
+    if (!isInvisibleInk) {
+      for (const timer of strokeTimersRef.current.values()) clearTimeout(timer)
+      strokeTimersRef.current.clear()
+      scheduledStrokesRef.current.clear()
+    }
+  }, [isInvisibleInk])
 
   // Live strokes, clear, undo, fill and history come from the server.
   useEffect(() => {
@@ -311,6 +386,7 @@ const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw 
       const sourceCtx = getSource().getContext('2d')
       if (sourceCtx) paintStroke(sourceCtx, stroke)
       paintLiveStroke(stroke)
+      if (isInvisibleInk) scheduleInvisibleFade(stroke.strokeId)
     }
 
     const onFill = (fill) => {
@@ -330,10 +406,19 @@ const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw 
     const onHistory = (payload) => {
       strokesRef.current = Array.isArray(payload?.strokes) ? [...payload.strokes] : []
       replayAll()
+      if (isInvisibleInk) {
+        const ids = new Set(
+          strokesRef.current.map((stroke) => stroke?.strokeId).filter(Boolean),
+        )
+        for (const id of ids) scheduleInvisibleFade(id)
+      }
     }
 
     const onClear = () => {
       strokesRef.current = []
+      for (const timer of strokeTimersRef.current.values()) clearTimeout(timer)
+      strokeTimersRef.current.clear()
+      scheduledStrokesRef.current.clear()
       replayAll()
     }
 
@@ -351,7 +436,7 @@ const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw 
       socket.off('draw:history', onHistory)
       socket.off('draw:clear', onClear)
     }
-  }, [socket, roomCode, replayAll, render, getSource, paintLiveStroke])
+  }, [socket, roomCode, replayAll, render, getSource, paintLiveStroke, isInvisibleInk, scheduleInvisibleFade])
 
   // Stop a stroke when the turn ends in the middle of a line.
   useEffect(() => {
@@ -400,14 +485,24 @@ const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw 
     paintLiveStroke(item)
   }
 
+  // Mirror Draw: mirror the stroke around the vertical center axis.
+  const mirrorItem = (item) => {
+    if (!isMirror) return item
+    if (item.type === 'fill') return { ...item, x: 1 - item.x }
+    return { ...item, x0: 1 - item.x0, x1: 1 - item.x1 }
+  }
+
   const sendStroke = (item) => {
-    strokesRef.current.push(item)
-    applyLocal(item)
-    socket?.emit('draw:stroke', item)
+    const outgoing = mirrorItem(item)
+    strokesRef.current.push(outgoing)
+    applyLocal(outgoing)
+    if (isInvisibleInk) scheduleInvisibleFade(outgoing.strokeId)
+    socket?.emit('draw:stroke', outgoing)
   }
 
   const handlePointerDown = (event) => {
     if (!canDraw) return
+    if (isOneLine && oneLineLocked) return
     if (event.pointerType === 'mouse' && event.button !== 0) return
 
     const point = getPoint(event)
@@ -416,16 +511,17 @@ const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw 
     event.preventDefault()
 
     if (tool === 'fill') {
-      const fill = {
+      const fill = mirrorItem({
         type: 'fill',
         strokeId: makeStrokeId(),
         x: point.x,
         y: point.y,
         color,
-      }
+      })
       strokesRef.current.push(fill)
       floodFill(getSource(), fill.x, fill.y, fill.color)
       render()
+      if (isInvisibleInk) scheduleInvisibleFade(fill.strokeId)
       socket?.emit('draw:fill', fill)
       return
     }
@@ -480,15 +576,17 @@ const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw 
     lastPointRef.current = null
     strokeIdRef.current = null
     canvasRef.current?.releasePointerCapture?.(event.pointerId)
+    // One Line: after the finger or mouse lifts, the turn is locked.
+    if (isOneLine) setOneLineLocked(true)
   }
 
   const handleUndo = () => {
-    if (!canDraw) return
+    if (!canDraw || (isOneLine && oneLineLocked)) return
     socket?.emit('draw:undo')
   }
 
   const handleClear = () => {
-    if (!canDraw) return
+    if (!canDraw || (isOneLine && oneLineLocked)) return
     strokesRef.current = []
     replayAll()
     socket?.emit('draw:clear')
@@ -564,7 +662,7 @@ const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw 
           <button
             type="button"
             className="tool-button"
-            disabled={!canDraw}
+            disabled={!canDraw || (isOneLine && oneLineLocked)}
             onClick={handleUndo}
             title="Undo the last stroke"
           >
@@ -575,7 +673,7 @@ const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw 
           <button
             type="button"
             className="tool-button"
-            disabled={!canDraw}
+            disabled={!canDraw || (isOneLine && oneLineLocked)}
             onClick={handleClear}
             title="Clear the whole board"
           >
@@ -597,6 +695,17 @@ const CanvasBoard = forwardRef(function CanvasBoard({ socket, roomCode, canDraw 
           onPointerUp={endStroke}
           onPointerCancel={endStroke}
         />
+        {isBlackout ? (
+          <div
+            className={`canvas-blackout ${blackoutDark ? 'is-dark' : ''}`}
+            aria-hidden="true"
+          />
+        ) : null}
+        {isOneLine && oneLineLocked && canDraw ? (
+          <p className="canvas-lock canvas-lock-one-line">
+            <span aria-hidden="true">✏️</span> One Line: stroke locked
+          </p>
+        ) : null}
         {!canDraw ? (
           <p className="canvas-lock">
             <span aria-hidden="true">👀</span> Watch the drawing

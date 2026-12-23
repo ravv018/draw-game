@@ -26,7 +26,9 @@ const CHOOSE_MS = 15000
 const ROUND_END_MS = 5000
 const GRACE_MS = 15000
 const ROUND_OPTIONS = [2, 3, 5, 7]
-const TIME_OPTIONS = [60, 80, 100, 120]
+const TIME_OPTIONS = [45]
+const PROMPT_MS = 18000
+const VOTING_MS = 15000
 const MAX_PLAYER_OPTIONS = [4, 6, 8, 10, 12]
 const WORD_COUNT_OPTIONS = [2, 3, 4]
 const HINT_OPTIONS = [0, 1, 2, 3]
@@ -34,6 +36,29 @@ const LANGUAGES = ['English', 'Hinglish-Fun']
 const MAX_CUSTOM_WORDS = 200
 const MAX_CUSTOM_WORD_LENGTH = 40
 const REACTION_COOLDOWN_MS = 1200
+const PASS_PROMPT_HINTS = 3
+const CHAOS_MODIFIERS = [
+  {
+    id: 'mirror',
+    name: 'Mirror Draw',
+    description: 'Your strokes mirror across the center of the canvas.',
+  },
+  {
+    id: 'blackout',
+    name: 'Blackout Flash',
+    description: 'The canvas goes dark and only flashes visible every few seconds.',
+  },
+  {
+    id: 'invisible_ink',
+    name: 'Invisible Ink',
+    description: "Only the drawer can't see their strokes after a second. Guessers see everything.",
+  },
+  {
+    id: 'one_line',
+    name: 'One Line',
+    description: "You get one continuous stroke—don't lift your finger or mouse!",
+  },
+]
 
 // Avatar options. Keep these in sync with src/components/Avatar.jsx.
 const AVATAR_COLORS = [
@@ -367,6 +392,9 @@ function applySettings(room, payload) {
     settings.useCustomWordsOnly = payload.useCustomWordsOnly
   }
 
+  const modes = ['classic', 'chaos', 'imposter', 'passPrompt']
+  if (modes.includes(payload?.mode)) settings.mode = payload.mode
+
   // Never lock the room into a pool that is too small to play.
   if (settings.useCustomWordsOnly && settings.customWords.length < 3) {
     settings.useCustomWordsOnly = false
@@ -438,7 +466,8 @@ function createRoom(hostPlayerId) {
     phase: 'lobby',
     settings: {
       rounds: 3,
-      drawTime: 80,
+      drawTime: 45,
+      mode: 'classic',
       maxPlayers: 8,
       wordCountChoices: 3,
       hintsCount: 2,
@@ -469,6 +498,17 @@ function createRoom(hostPlayerId) {
     gallery: [],
     awards: [],
     playAgainVotes: new Set(),
+    imposterId: null,
+    gameId: 0,
+    currentModifier: null,
+    chaosModifier: null,
+    promptSubmissions: new Map(),
+    promptAssignments: new Map(),
+    promptAuthorByDrawer: new Map(),
+    promptAuthorsAwarded: new Set(),
+    promptPhaseEndsAt: null,
+    votingVotes: new Map(),
+    revealedImposterId: null,
   }
 }
 
@@ -557,8 +597,7 @@ function buildState(room, viewerId) {
     totalRounds: room.settings.rounds,
     hideScores:
       room.phase !== 'lobby' &&
-      room.phase !== 'gameEnd' &&
-      room.currentRound === room.settings.rounds,
+      room.phase !== 'gameEnd',
     turnOrder: [...room.turnOrder],
     turnIndex: room.turnIndex,
     currentDrawerId: room.currentDrawerId,
@@ -573,6 +612,14 @@ function buildState(room, viewerId) {
     phaseEndsAt: room.phaseEndsAt,
     players: playerList(room),
     leaderboard: leaderboard(room),
+    mode: room.settings.mode ?? 'classic',
+    gameId: room.gameId ?? 0,
+    currentModifier: room.currentModifier ?? null,
+    isImposter: viewerId === room.imposterId,
+    imposterRevealedId: room.revealedImposterId ?? null,
+    votingVotes: Object.fromEntries(room.votingVotes ?? new Map()),
+    promptSubmitted: (room.promptSubmissions ?? new Map()).has(viewerId),
+    promptPhaseEndsAt: room.promptPhaseEndsAt ?? null,
     turnScoreChanges: Object.fromEntries(room.turnScoreChanges),
     turnNotes: Object.fromEntries(room.turnNotes),
     flagCount: room.phase === 'drawing' ? countFlags(room) : 0,
@@ -655,6 +702,7 @@ function tryStartPlayAgain(room) {
   if (room.phase !== 'gameEnd') return false
   const online = prunePlayAgainVotes(room)
   if (online.length < MIN_PLAYERS) return false
+  if (room.settings.mode === 'imposter' && online.length < 3) return false
   if (!online.every((player) => room.playAgainVotes.has(player.id))) return false
   return startGame(room)
 }
@@ -672,6 +720,11 @@ function resetToLobby(room, reason) {
   room.turnScoreChanges.clear()
   room.turnNotes.clear()
   room.flags.clear()
+  room.currentModifier = null
+  room.chaosModifier = null
+  room.promptAssignments.clear()
+  room.promptAuthorByDrawer.clear()
+  room.promptAuthorsAwarded.clear()
   room.turnOrder = []
   room.turnIndex = 0
   room.currentRound = 0
@@ -825,6 +878,80 @@ function nextSeat(room) {
   return false
 }
 
+function startPrompting(room) {
+  room.phase = 'prompting'
+  room.promptSubmissions.clear()
+  room.promptAssignments.clear()
+  room.promptPhaseEndsAt = Date.now() + PROMPT_MS
+  broadcastState(room)
+}
+
+function finalizePrompts(room) {
+  const players = [...room.players.keys()]
+  const submissions = players.map((id) => room.promptSubmissions.get(id) || '')
+  const pool = wordPool(room)
+  const entries = submissions.map((text, index) => ({
+    text: text && text.trim()
+      ? text.trim().toLowerCase().slice(0, 40)
+      : pool[Math.floor(Math.random() * pool.length)],
+    authorId: players[index],
+  }))
+
+  const shuffled = shuffle([...entries])
+  const assignments = new Map()
+  const authorByDrawer = new Map()
+  const used = new Set()
+  const drawerOrder = shuffle([...players])
+  for (const drawerId of drawerOrder) {
+    let idx = shuffled.findIndex((entry, i) => !used.has(i) && entry.authorId !== drawerId)
+    if (idx === -1) idx = shuffled.findIndex((entry, i) => !used.has(i))
+    if (idx === -1) break
+    used.add(idx)
+    assignments.set(drawerId, shuffled[idx].text)
+    authorByDrawer.set(drawerId, shuffled[idx].authorId)
+  }
+
+  room.promptAssignments = assignments
+  room.promptAuthorByDrawer = authorByDrawer
+  room.promptAuthorsAwarded = new Set()
+  room.phase = 'lobby'
+  room.promptPhaseEndsAt = null
+  room.turnOrder = shuffle(players)
+  room.turnIndex = 0
+  room.currentRound = 1
+  broadcastState(room)
+  startChoosing(room)
+}
+
+function startVoting(room) {
+  room.phase = 'voting'
+  room.votingVotes.clear()
+  room.phaseEndsAt = Date.now() + VOTING_MS
+  broadcastState(room)
+}
+
+function finalizeVoting(room) {
+  room.revealedImposterId = room.imposterId
+  // award bonus to correct voters
+  for (const [voterId, targetId] of room.votingVotes) {
+    if (targetId === room.imposterId) {
+      const player = room.players.get(voterId)
+      if (player) addScore(room, voterId, 100, '+100 · imposter found')
+    }
+  }
+  room.phase = 'gameEnd'
+  room.phaseEndsAt = null
+  // compute awards etc
+  room.awards = computeAwards(room.turnLog)
+  const winner = leaderboard(room)[0]
+  for (const player of room.players.values()) {
+    if (winner && player.id === winner.id) player.winStreak = (player.winStreak ?? 0) + 1
+    else player.winStreak = 0
+  }
+  systemChat(room, `Imposter revealed: ${room.players.get(room.imposterId)?.name ?? 'unknown'}`)
+  broadcastState(room)
+}
+
 function startChoosing(room) {
   if (room.players.size < MIN_PLAYERS) {
     resetToLobby(room, 'Not enough players.')
@@ -848,7 +975,12 @@ function startChoosing(room) {
   room.currentDrawerId = room.turnOrder[room.turnIndex]
   room.phase = 'choosing'
   room.currentWord = ''
-  room.wordChoices = pickWordChoices(room)
+  if (room.settings.mode === 'passPrompt') {
+    const assigned = room.promptAssignments.get(room.currentDrawerId)
+    room.wordChoices = assigned ? [assigned] : pickWordChoices(room)
+  } else {
+    room.wordChoices = pickWordChoices(room)
+  }
   room.guessedPlayers.clear()
   room.revealed.clear()
   room.hintsRevealed = 0
@@ -869,6 +1001,12 @@ function startDrawing(room, word) {
   room.wordChoices = []
   room.usedWords.add(chosen)
   room.phase = 'drawing'
+  // Chaos keeps the same single modifier for the whole match.
+  room.currentModifier = room.settings.mode === 'chaos' ? room.chaosModifier : null
+  if (room.settings.mode === 'chaos' && !room.currentModifier) {
+    room.chaosModifier = CHAOS_MODIFIERS[Math.floor(Math.random() * CHAOS_MODIFIERS.length)]
+    room.currentModifier = room.chaosModifier
+  }
   room.guessedPlayers.clear()
   room.revealed.clear()
   room.hintsRevealed = 0
@@ -951,10 +1089,20 @@ function advanceTurn(room) {
   room.flags.clear()
 
   if (!nextSeat(room)) {
-    endGame(room)
+    if (room.settings.mode === 'imposter') {
+      startVoting(room)
+    } else if (room.settings.mode === 'passPrompt') {
+      endGame(room)
+    } else {
+      endGame(room)
+    }
     return
   }
 
+  if (room.settings.mode === 'passPrompt' && room.turnIndex === 0 && room.currentRound > 1) {
+    startPrompting(room)
+    return
+  }
   startChoosing(room)
 }
 
@@ -1063,6 +1211,7 @@ function endGame(room) {
   room.currentDrawerId = null
   room.wordChoices = []
   room.guessedPlayers.clear()
+  room.currentModifier = null
   room.currentTurn = null
   room.awards = computeAwards(room.turnLog)
   const winner = leaderboard(room)[0]
@@ -1081,6 +1230,7 @@ function endGame(room) {
 function startGame(room) {
   const connectedPlayers = [...room.players.values()].filter((player) => player.connected)
   if (connectedPlayers.length < MIN_PLAYERS) return false
+  if (room.settings.mode === 'imposter' && connectedPlayers.length < 3) return false
 
   for (const player of room.players.values()) {
     player.score = 0
@@ -1110,15 +1260,49 @@ function startGame(room) {
   room.turnIndex = 0
   room.currentRound = 1
 
+  room.imposterId = room.settings.mode === 'imposter'
+    ? connectedPlayers[Math.floor(Math.random() * connectedPlayers.length)].id
+    : null
+  room.revealedImposterId = null
+  room.votingVotes.clear()
+  room.promptSubmissions.clear()
+  room.promptAssignments.clear()
+  room.promptAuthorByDrawer.clear()
+  room.promptAuthorsAwarded.clear()
+  room.gameId = (room.gameId ?? 0) + 1
+  room.chaosModifier =
+    room.settings.mode === 'chaos'
+      ? CHAOS_MODIFIERS[Math.floor(Math.random() * CHAOS_MODIFIERS.length)]
+      : null
+  room.currentModifier = null
+
   room.strokes.length = 0
   io.to(room.code).emit('draw:clear')
   systemChat(room, 'The game started. Good luck!')
 
-  startChoosing(room)
+  if (room.settings.mode === 'passPrompt') {
+    startPrompting(room)
+  } else {
+    startChoosing(room)
+  }
   return true
 }
 
 function tickRoom(room, now) {
+  if (room.phase === 'prompting') {
+    if (!room.promptPhaseEndsAt) return
+    if (now >= room.promptPhaseEndsAt) {
+      finalizePrompts(room)
+    }
+    return
+  }
+  if (room.phase === 'voting') {
+    if (!room.phaseEndsAt) return
+    if (now >= room.phaseEndsAt) {
+      finalizeVoting(room)
+    }
+    return
+  }
   if (!room.phaseEndsAt) return
 
   // A drawer left or stayed offline for too long: skip the turn safely.
@@ -1159,7 +1343,10 @@ function tickRoom(room, now) {
     const elapsedRatio = 1 - remaining / total
 
     // Spread the allowed hints over the turn, e.g. 2 hints at 33% and 66%.
-    const hintsCount = room.settings.hintsCount ?? 2
+    const hintsCount =
+      room.settings.mode === 'passPrompt'
+        ? PASS_PROMPT_HINTS
+        : (room.settings.hintsCount ?? 2)
     if (room.hintsRevealed < hintsCount) {
       const nextHint = room.hintsRevealed + 1
       const threshold = nextHint / (hintsCount + 1)
@@ -1190,13 +1377,6 @@ setInterval(() => {
 
 io.on('connection', (socket) => {
   console.log(`[socket] connected: ${socket.id}`)
-
-  socket.on('ping', (payload) => {
-    socket.emit('pong', {
-      timestamp: new Date().toISOString(),
-      echo: payload ?? null,
-    })
-  })
 
   socket.on('lobby:create', (payload, ack) => {
     const name = sanitizeName(payload?.name)
@@ -1369,6 +1549,12 @@ io.on('connection', (socket) => {
     }
     if (room.phase !== 'lobby' && room.phase !== 'gameEnd') {
       ack?.({ ok: false, error: 'The game already runs.' })
+      return
+    }
+
+    const connectedPlayers = [...room.players.values()].filter((player) => player.connected)
+    if (room.settings.mode === 'imposter' && connectedPlayers.length < 3) {
+      ack?.({ ok: false, error: 'Imposter mode needs at least 3 players.' })
       return
     }
 
@@ -1548,6 +1734,14 @@ io.on('connection', (socket) => {
         ack?.({ ok: true, correct: true, points, streak, streakBonus })
         room.flags.clear()
 
+        if (room.settings.mode === 'passPrompt') {
+          const authorId = room.promptAuthorByDrawer.get(room.currentDrawerId)
+          if (authorId && !room.promptAuthorsAwarded.has(authorId)) {
+            room.promptAuthorsAwarded.add(authorId)
+            addScore(room, authorId, 50, '+50 · prompt guessed')
+          }
+        }
+
         if (everyoneGuessed(room)) {
           endTurn(room)
         } else {
@@ -1632,6 +1826,53 @@ io.on('connection', (socket) => {
 
     ack?.({ ok: true, flagged: false, count, needed })
     broadcastState(room)
+  })
+
+  socket.on('game:submitPrompt', (payload, ack) => {
+    const room = getRoomOf(socket)
+    const player = getPlayerOf(room, socket)
+    if (!room || !player) {
+      ack?.({ ok: false, error: 'You are not in a room.' })
+      return
+    }
+    if (room.phase !== 'prompting') {
+      ack?.({ ok: false, error: 'Not in prompt phase.' })
+      return
+    }
+    const text = String(payload?.text ?? '').trim().slice(0, 40)
+    room.promptSubmissions.set(player.id, text)
+    ack?.({ ok: true })
+    // If everyone submitted, finalize early.
+    if (room.promptSubmissions.size >= room.players.size) {
+      finalizePrompts(room)
+    } else {
+      broadcastState(room)
+    }
+  })
+
+  socket.on('game:voteImposter', (payload, ack) => {
+    const room = getRoomOf(socket)
+    const player = getPlayerOf(room, socket)
+    if (!room || !player) {
+      ack?.({ ok: false, error: 'You are not in a room.' })
+      return
+    }
+    if (room.phase !== 'voting') {
+      ack?.({ ok: false, error: 'Not in voting phase.' })
+      return
+    }
+    const targetId = String(payload?.targetId ?? '')
+    if (!room.players.has(targetId) || targetId === player.id) {
+      ack?.({ ok: false, error: 'Invalid vote.' })
+      return
+    }
+    room.votingVotes.set(player.id, targetId)
+    ack?.({ ok: true })
+    if (room.votingVotes.size >= room.players.size) {
+      finalizeVoting(room)
+    } else {
+      broadcastState(room)
+    }
   })
 
   socket.on('draw:history:request', () => {

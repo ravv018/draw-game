@@ -242,7 +242,7 @@ export function AvatarBuilder({ avatar, onChange, title = 'Your avatar' }) {
 
   return (
     <div className="avatar-builder">
-      <div className="avatar-preview">
+      <div className="avatar-preview w-24 h-24 flex-shrink-0 overflow-hidden rounded-full border-2 border-slate-700">
         <Avatar avatar={current} size={64} />
         <span className="avatar-builder-title">{title}</span>
       </div>
@@ -253,16 +253,16 @@ export function AvatarBuilder({ avatar, onChange, title = 'Your avatar' }) {
           return (
             <div className="avatar-row" key={row.key}>
               <span className="avatar-row-label">{row.label}</span>
-              <div className="avatar-stepper">
+              <div className="avatar-stepper flex items-center w-full min-w-0 gap-2">
                 <button
                   type="button"
-                  className="avatar-arrow"
+                  className="avatar-arrow flex-shrink-0 w-8 h-8"
                   aria-label={`Previous ${row.label.toLowerCase()}`}
                   onClick={() => step(row.key, row.options, -1)}
                 >
                   &lt;
                 </button>
-                <span className="avatar-value">
+                <span className="avatar-value flex-1 min-w-0 truncate text-center">
                   {row.key === 'color' ? (
                     <span
                       className="avatar-color-dot"
@@ -275,7 +275,7 @@ export function AvatarBuilder({ avatar, onChange, title = 'Your avatar' }) {
                 </span>
                 <button
                   type="button"
-                  className="avatar-arrow"
+                  className="avatar-arrow flex-shrink-0 w-8 h-8"
                   aria-label={`Next ${row.label.toLowerCase()}`}
                   onClick={() => step(row.key, row.options, 1)}
                 >

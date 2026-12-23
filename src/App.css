@@ -636,8 +636,9 @@ body {
   margin: 0;
   padding: 2px 0;
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
 }
 
 .player-card {
@@ -902,7 +903,7 @@ body {
   position: relative;
   width: 100%;
   border: 2px solid var(--border-strong);
-  border-radius: 16px;
+  border-radius: 0;
   overflow: hidden;
   background: #ffffff;
   line-height: 0;
@@ -920,6 +921,26 @@ body {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
+}
+
+.canvas-blackout {
+  position: absolute;
+  inset: 0;
+  background: #05070c;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+  z-index: 2;
+}
+
+.canvas-blackout.is-dark {
+  opacity: 1;
+}
+
+.canvas-lock-one-line {
+  z-index: 3;
+  background: rgba(180, 83, 9, 0.85);
+  color: #fff7ed;
 }
 
 .is-readonly .drawing-surface {
@@ -1395,6 +1416,17 @@ body {
   max-width: 520px;
 }
 
+/* Hold the winner quote and animation until the curtains finish opening. */
+.throne-stage-wrap:not(.is-revealed) .throne-bubble {
+  opacity: 0;
+  animation: none;
+}
+
+.throne-stage-wrap:not(.is-revealed) .stick-figure,
+.throne-stage-wrap:not(.is-revealed) .stick-arm {
+  animation-play-state: paused;
+}
+
 .throne-stage {
   display: flex;
   align-items: flex-end;
@@ -1774,6 +1806,124 @@ body {
 }
 
 /* ---------------- Chat ---------------- */
+
+.game-columns {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 12px;
+  margin-top: 12px;
+  align-items: stretch;
+}
+
+.chat-bar {
+  width: 100%;
+  margin-top: 10px;
+  box-sizing: border-box;
+}
+
+.leaderboard-column,
+.chat-column {
+  min-width: 0;
+  min-height: 0;
+}
+
+.leaderboard-column {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.leaderboard-column .player-strip {
+  display: flex;
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+}
+
+.leaderboard-column .player-card {
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.chat-column {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat-column .chat {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.chat-column .chat-feed {
+  min-width: 0;
+}
+
+.modifier-popup {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  z-index: 5;
+  padding: 12px;
+  cursor: pointer;
+}
+
+.modifier-card {
+  width: min(88%, 340px);
+  max-height: 45%;
+  overflow: auto;
+  border-radius: 14px;
+  padding: 12px 14px;
+  text-align: center;
+  color: #fff;
+  background: rgba(16, 20, 32, 0.62);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+
+.modifier-name {
+  font-size: 20px;
+  font-weight: 700;
+  margin: 0 0 8px;
+}
+
+.modifier-desc {
+  font-size: 13px;
+  opacity: 0.92;
+  margin: 0 0 8px;
+}
+
+.modifier-dismiss {
+  font-size: 11px;
+  opacity: 0.7;
+  margin: 0;
+}
+
+.prompt-phase,
+.voting-phase {
+  padding: 16px;
+  text-align: center;
+}
 
 .chat {
   display: flex;
@@ -2819,6 +2969,68 @@ body {
     overflow: hidden;
   }
 
+  /* Below the canvas: player stack on the left, messages on the right.
+     The guess input stays outside this grid as a full-width bar. */
+  .game-columns {
+    flex: 1 1 auto;
+    min-height: 0;
+    grid-template-columns: 120px minmax(0, 1fr);
+    gap: 8px;
+    margin-top: 0;
+  }
+
+  .leaderboard-column {
+    max-height: none;
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .leaderboard-column .player-strip {
+    flex-wrap: nowrap;
+    overflow: visible;
+  }
+
+  .leaderboard-column .player-card {
+    padding: 5px 6px;
+    gap: 4px;
+  }
+
+  .leaderboard-column .player-card .avatar {
+    width: 22px;
+    height: 22px;
+  }
+
+  .leaderboard-column .player-marks {
+    font-size: 10px;
+  }
+
+  .chat-column {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .game-columns .chat-column .chat {
+    flex: 1 1 auto;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .game-columns .chat-column .chat-feed {
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .chat-bar {
+    flex: none;
+    margin-top: 0;
+    width: 100%;
+  }
+
   .app.is-playing .game-topbar {
     flex: none;
     gap: 5px;
@@ -2943,7 +3155,7 @@ body {
   .canvas-frame {
     width: min(100%, calc(48dvh * 4 / 3));
     margin-inline: auto;
-    border-radius: 12px;
+    border-radius: 0;
   }
 
   .stage-overlay {

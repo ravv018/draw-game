@@ -1,7 +1,7 @@
 // Three-throne victory stage. Each throne carries the player's Avatar head
 // on an animated stick body with its own seated body language.
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Avatar from './Avatar.jsx'
 
 const PLACE_META = {
@@ -120,6 +120,13 @@ function ThroneArt({ place }) {
 export default function ThroneStage({ topThree = [], youId }) {
   const winner = topThree[0]
   const winStreak = winner?.winStreak ?? 0
+  const [revealed, setRevealed] = useState(false)
+
+  // Wait for the curtain animation (about 2.6s) before showing the winner quote.
+  useEffect(() => {
+    const timer = setTimeout(() => setRevealed(true), 2700)
+    return () => clearTimeout(timer)
+  }, [])
 
   // Pick each player's line once when the end screen starts.
   const [lines] = useState(() => {
@@ -139,7 +146,7 @@ export default function ThroneStage({ topThree = [], youId }) {
   ].filter((seat) => seat.player)
 
   return (
-    <div className="throne-stage-wrap">
+    <div className={`throne-stage-wrap ${revealed ? 'is-revealed' : ''}`}>
       <div className={`throne-stage has-${seats.length}`}>
         {seats.map(({ place, player }) => {
           const line = lines[player.id] ?? pickDialogue(place, winStreak)

@@ -55,7 +55,6 @@ export default function GameView({
   socket,
   youId,
   connected,
-  privateMessages = [],
   closeHint = null,
   onSendChat,
   onChooseWord,
@@ -65,6 +64,7 @@ export default function GameView({
   onReset,
 }) {
   const [draft, setDraft] = useState('')
+  const [promptDraft, setPromptDraft] = useState('')
   const [celebrate, setCelebrate] = useState(0)
   const [reactions, setReactions] = useState([])
   const [reactionLocked, setReactionLocked] = useState(false)
@@ -72,6 +72,8 @@ export default function GameView({
   const [codeCopied, setCodeCopied] = useState(false)
   const feedRef = useRef(null)
   const canvasRef = useRef(null)
+  const [modifierVisible, setModifierVisible] = useState(false)
+  const modifierKeyRef = useRef('')
   const wasGuessedRef = useRef(false)
   const lowTickRef = useRef(-1)
   const reactionSeqRef = useRef(0)
@@ -80,7 +82,11 @@ export default function GameView({
   const snapshotSentRef = useRef('')
 
   const running =
-    game.phase === 'choosing' || game.phase === 'drawing' || game.phase === 'roundEnd'
+    game.phase === 'choosing' ||
+    game.phase === 'drawing' ||
+    game.phase === 'roundEnd' ||
+    game.phase === 'prompting' ||
+    game.phase === 'voting'
   const now = useTick(running)
   const remainingMs = Math.max(0, (game.phaseEndsAt ?? 0) - now)
   const seconds = Math.ceil(remainingMs / 1000)
@@ -103,7 +109,21 @@ export default function GameView({
   useEffect(() => {
     const feed = feedRef.current
     if (feed) feed.scrollTop = feed.scrollHeight
-  }, [game.chat.length, privateMessages.length, game.phase])
+  }, [game.chat.length, game.phase])
+
+  // Show the Chaos modifier popup once for the whole match.
+  useEffect(() => {
+    if (game.phase !== 'drawing' || !game.currentModifier) {
+      setModifierVisible(false)
+      return undefined
+    }
+    const key = `${game.gameId ?? 0}:${game.currentModifier.id}`
+    if (modifierKeyRef.current === key) return undefined
+    modifierKeyRef.current = key
+    setModifierVisible(true)
+    const timer = setTimeout(() => setModifierVisible(false), 4800)
+    return () => clearTimeout(timer)
+  }, [game.phase, game.currentModifier, game.gameId])
 
   // Sounds for new chat lines and correct guesses.
   useEffect(() => {
@@ -473,9 +493,64 @@ export default function GameView({
             </button>
           </div>
         </div>
+      ) : game.phase === 'prompting' ? (
+        <div className="prompt-phase">
+          <h3>Submit a prompt</h3>
+          <p className="overlay-note">You have {Math.ceil(((game.promptPhaseEndsAt ?? 0) - now) / 1000)}s</p>
+          {game.promptSubmitted ? (
+            <p className="overlay-note">Submitted! Waiting for others…</p>
+          ) : (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault()
+                const text = promptDraft.trim()
+                if (!text) return
+                socket?.emit('game:submitPrompt', { text }, () => {})
+                setPromptDraft('')
+              }}
+            >
+              <input
+                type="text"
+                value={promptDraft}
+                onChange={(event) => setPromptDraft(event.target.value)}
+                placeholder="Type a word or phrase"
+                maxLength={40}
+              />
+              <button type="submit">Submit</button>
+            </form>
+          )}
+        </div>
+      ) : game.phase === 'voting' ? (
+        <div className="voting-phase">
+          <h3>Who is the Imposter?</h3>
+          <p className="overlay-note">{Math.ceil(((game.phaseEndsAt ?? 0) - now) / 1000)}s left</p>
+          {game.imposterRevealedId ? (
+            <p className="overlay-title">Imposter: {game.players.find((p) => p.id === game.imposterRevealedId)?.name}</p>
+          ) : (
+            <ul>
+              {game.players
+                .filter((p) => p.id !== youId)
+                .map((p) => (
+                  <li key={p.id}>
+                    <button
+                      type="button"
+                      disabled={game.votingVotes?.[youId]}
+                      onClick={() => socket?.emit('game:voteImposter', { targetId: p.id }, () => {})}
+                    >
+                      {p.name}
+                    </button>
+                  </li>
+                ))}
+            </ul>
+          )}
+          {game.isImposter ? <p className="overlay-title">YOU ARE THE IMPOSTER</p> : null}
+        </div>
       ) : (
         <>
           <div className="word-row">
+            {game.isImposter ? (
+              <span className="word-blanks">YOU ARE THE IMPOSTER</span>
+            ) : null}
             {game.phase === 'choosing' ? (
               <span className="word-hint">
                 {game.isDrawer
@@ -519,58 +594,27 @@ export default function GameView({
             </div>
           ) : null}
 
-          <ol className="player-strip">
-            {stripPlayers.map((player, index) => {
-              const isDrawer = player.id === game.currentDrawerId
-              const guessed = game.guessedPlayerIds.includes(player.id)
-              const streak = player.streak ?? 0
-              const classes = [
-                'player-card',
-                isDrawer ? 'is-drawer' : '',
-                guessed ? 'is-guessed' : '',
-                player.connected ? '' : 'is-offline',
-                player.id === youId ? 'is-you' : '',
-              ]
-                .filter(Boolean)
-                .join(' ')
-
-              return (
-                <li key={player.id} className={classes}>
-                  <span
-                    className={`rank-badge ${hideScores ? 'is-hidden' : `rank-${index + 1}`}`}
-                    aria-label={hideScores ? 'Score hidden' : `Rank ${index + 1}`}
-                  >
-                    {hideScores ? '?' : index + 1}
-                  </span>
-                  <Avatar avatar={player.avatar} size={30} />
-                  <span className="player-meta">
-                    <span className="player-title">
-                      <span className="player-name">
-                        {player.name}
-                        {player.id === youId ? ' (you)' : ''}
-                      </span>
-                      {streak >= 2 ? (
-                        <span className="streak-badge" title={`${streak}x guess streak`}>
-                          🔥 {streak}x
-                        </span>
-                      ) : null}
-                    </span>
-                    <span className="player-score">{hideScores ? '???' : player.score}</span>
-                  </span>
-                  <span className="player-marks" aria-hidden="true">
-                    {isDrawer ? '✏️' : null}
-                    {guessed ? '✅' : null}
-                  </span>
-                </li>
-              )
-            })}
-          </ol>
-
           <div className="stage">
+            {modifierVisible && game.currentModifier && game.phase === 'drawing' ? (
+              <div
+                className="modifier-popup"
+                role="status"
+                onClick={() => setModifierVisible(false)}
+              >
+                <div className="modifier-card">
+                  <p className="modifier-name">{game.currentModifier.name}</p>
+                  <p className="modifier-desc">{game.currentModifier.description}</p>
+                  <p className="modifier-dismiss">Tap to dismiss</p>
+                </div>
+              </div>
+            ) : null}
             <CanvasBoard
               socket={socket}
               roomCode={game.code}
               canDraw={canDraw}
+              isDrawer={Boolean(game.isDrawer)}
+              modifier={game.phase === 'drawing' ? game.currentModifier : null}
+              turnKey={`${game.currentRound}:${game.turnIndex}`}
               ref={canvasRef}
             />
 
@@ -679,9 +723,58 @@ export default function GameView({
             ) : null}
           </div>
 
+          <div className="game-columns">
+            <div className="leaderboard-column flex flex-col gap-1.5 overflow-y-auto overflow-x-hidden min-w-0">
+              <ol className="player-strip flex flex-col gap-1.5 overflow-y-auto overflow-x-hidden min-w-0">
+                {stripPlayers.map((player, index) => {
+                  const isDrawer = player.id === game.currentDrawerId
+                  const guessed = game.guessedPlayerIds.includes(player.id)
+                  const streak = player.streak ?? 0
+                  const classes = [
+                    'player-card',
+                    isDrawer ? 'is-drawer' : '',
+                    guessed ? 'is-guessed' : '',
+                    player.connected ? '' : 'is-offline',
+                    player.id === youId ? 'is-you' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+                  return (
+                    <li key={player.id} className={classes}>
+                      <span
+                        className={`rank-badge ${hideScores ? 'is-hidden' : `rank-${index + 1}`}`}
+                        aria-label={hideScores ? 'Score hidden' : `Rank ${index + 1}`}
+                      >
+                        {hideScores ? '?' : index + 1}
+                      </span>
+                      <Avatar avatar={player.avatar} size={30} />
+                      <span className="player-meta">
+                        <span className="player-title">
+                          <span className="player-name">
+                            {player.name}
+                            {player.id === youId ? ' (you)' : ''}
+                          </span>
+                          {streak >= 2 ? (
+                            <span className="streak-badge" title={`${streak}x guess streak`}>
+                              🔥 {streak}x
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="player-score">{hideScores ? '???' : player.score}</span>
+                      </span>
+                      <span className="player-marks" aria-hidden="true">
+                        {isDrawer ? '✏️' : null}
+                        {guessed ? '✅' : null}
+                      </span>
+                    </li>
+                  )
+                })}
+              </ol>
+            </div>
+            <div className="chat-column">
           <div className="chat">
             <div className="chat-feed" ref={feedRef}>
-              {game.chat.length === 0 && privateMessages.length === 0 ? (
+              {game.chat.length === 0 ? (
                 <p className="chat-empty">Chat and guesses appear here.</p>
               ) : null}
 
@@ -701,13 +794,6 @@ export default function GameView({
                   </p>
                 ),
               )}
-
-              {privateMessages.map((message) => (
-                <p key={message.id} className="chat-line is-private">
-                  <span aria-hidden="true">🔒 </span>
-                  {message.text}
-                </p>
-              ))}
             </div>
 
             {closeHint ? (
@@ -715,7 +801,11 @@ export default function GameView({
                 {closeHint.message}
               </p>
             ) : null}
+          </div>
+            </div>
+          </div>
 
+          <div className="chat-bar">
             <form className="chat-input" onSubmit={submitGuess}>
               <input
                 type="text"

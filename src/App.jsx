@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { io } from 'socket.io-client'
 import GameView from './components/GameView.jsx'
 import RoomLobby from './components/RoomLobby.jsx'
@@ -41,7 +41,6 @@ function clearSession() {
 function App() {
   const [socket, setSocket] = useState(null)
   const [connected, setConnected] = useState(false)
-  const [socketId, setSocketId] = useState('')
   const [name, setName] = useState(() => readSession()?.nickname ?? '')
   const [avatar, setAvatar] = useState(() => readStoredAvatar())
   const [code, setCode] = useState('')
@@ -52,11 +51,7 @@ function App() {
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [rejoining, setRejoining] = useState(false)
-  const [privateMessages, setPrivateMessages] = useState([])
   const [closeHint, setCloseHint] = useState(null)
-  const [pongAt, setPongAt] = useState('')
-  const [sentAt, setSentAt] = useState('')
-  const socketRef = useRef(null)
 
   // Phones only allow audio after a real gesture. Unlock on the first one.
   useEffect(() => {
@@ -81,12 +76,10 @@ function App() {
     const live = io(isViteDev ? undefined : window.location.origin, {
       transports: ['websocket', 'polling'],
     })
-    socketRef.current = live
     setSocket(live)
 
     const onConnect = () => {
       setConnected(true)
-      setSocketId(live.id)
 
       // A refresh keeps the same seat: ask the server to give it back.
       const saved = readSession()
@@ -120,7 +113,6 @@ function App() {
 
     const onDisconnect = () => {
       setConnected(false)
-      setSocketId('')
     }
 
     live.on('connect', onConnect)
@@ -128,24 +120,12 @@ function App() {
     live.on('lobby:update', (data) => setRoom(data))
     live.on('game:state', (data) => {
       setGame(data)
-      // Private hints only live for the current drawing turn.
-      if (data?.phase !== 'drawing') setPrivateMessages([])
-    })
-    live.on('chat:private', (data) => {
-      if (!data?.text) return
-      setPrivateMessages((list) => [
-        ...list.slice(-20),
-        { id: data.id ?? `private-${Date.now()}`, text: data.text },
-      ])
     })
     live.on('guess:close', (data) => {
       setCloseHint({
         id: data?.id ?? `close-${Date.now()}`,
         message: data?.message ?? "Almost! You're close 👀",
       })
-    })
-    live.on('pong', (data) => {
-      setPongAt(data?.timestamp ?? new Date().toISOString())
     })
     live.on('player:joined', () => playJoin())
     live.on('player:left', () => playLeave())
@@ -155,13 +135,10 @@ function App() {
       live.off('disconnect', onDisconnect)
       live.off('lobby:update')
       live.off('game:state')
-      live.off('chat:private')
       live.off('guess:close')
-      live.off('pong')
       live.off('player:joined')
       live.off('player:left')
       live.disconnect()
-      socketRef.current = null
       setSocket(null)
     }
   }, [])
@@ -262,7 +239,6 @@ function App() {
     setPlayerId('')
     setCode('')
     setError('')
-    setPrivateMessages([])
     if (socket?.connected) {
       socket.emit('lobby:leave', () => {})
     }
@@ -270,6 +246,11 @@ function App() {
 
   const changeSettings = (settings) => {
     if (!socket?.connected) return
+    // The mode and settings stay locked for the whole match.
+    if (room && room.phase !== 'lobby') {
+      setNotice('Settings are locked during a game.')
+      return
+    }
     socket.emit('lobby:settings', settings, (res) => {
       if (res?.ok === false && res.error) setNotice(res.error)
     })
@@ -330,17 +311,11 @@ function App() {
     })
   }
 
-  const sendPing = () => {
-    if (!socket?.connected) return
-    setSentAt(new Date().toLocaleTimeString())
-    setPongAt('')
-    socket.emit('ping', { sentAt: new Date().toISOString() })
-  }
-
   const canSubmit = connected && name.trim().length > 0 && !busy
   const inGame = Boolean(room) && Boolean(game) && game.phase !== 'lobby'
 
   return (
+    <ErrorBoundary>
     <main className={`app ${inGame ? 'is-playing' : ''}`}>
       {!inGame ? (
         <header className="site-head">
@@ -363,7 +338,6 @@ function App() {
           socket={socket}
           youId={playerId}
           connected={connected}
-          privateMessages={privateMessages}
           closeHint={closeHint}
           onSendChat={sendChat}
           onChooseWord={chooseWord}
@@ -436,35 +410,37 @@ function App() {
         </section>
       )}
 
-      {notice ? (
+            {notice ? (
         <p className="toast" role="status">
           {notice}
         </p>
       ) : null}
-
-      <details className="debug">
-        <summary>Debug status</summary>
-        <dl className="details">
-          <dt>Socket ID</dt>
-          <dd>{socketId || '—'}</dd>
-          <dt>Player ID</dt>
-          <dd>{playerId || '—'}</dd>
-          <dt>Last ping sent</dt>
-          <dd>{sentAt || '—'}</dd>
-          <dt>Server pong timestamp</dt>
-          <dd>{pongAt || '—'}</dd>
-        </dl>
-        <button
-          type="button"
-          className="button secondary"
-          onClick={sendPing}
-          disabled={!connected}
-        >
-          Send Ping
-        </button>
-      </details>
     </main>
+    </ErrorBoundary>
   )
+}
+
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props)
+    this.state = { error: null }
+  }
+  static getDerivedStateFromError(error) {
+    return { error }
+  }
+  componentDidCatch(error) {
+    console.error(error)
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <pre style={{ color: 'red', whiteSpace: 'pre-wrap', padding: 16 }}>
+          {String(this.state.error?.stack || this.state.error)}
+        </pre>
+      )
+    }
+    return this.props.children
+  }
 }
 
 export default App
