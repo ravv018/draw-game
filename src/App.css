@@ -83,6 +83,25 @@ body {
   line-height: 1.1;
   letter-spacing: -0.8px;
   color: var(--text-h);
+}
+
+.site-head h1.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.brand-logo {
+  width: 1.1em;
+  height: 1.1em;
+  flex: none;
+  display: block;
+  filter: drop-shadow(0 2px 6px rgba(255, 95, 162, 0.35));
+}
+
+.brand-name {
+  white-space: nowrap;
   background: linear-gradient(120deg, #f5f7ff 20%, var(--accent-soft));
   -webkit-background-clip: text;
   background-clip: text;

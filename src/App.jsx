@@ -3,6 +3,7 @@ import { io } from 'socket.io-client'
 import GameView from './components/GameView.jsx'
 import RoomLobby from './components/RoomLobby.jsx'
 import { AvatarBuilder } from './components/Avatar.jsx'
+import SketchdropLogo from './components/Logo.jsx'
 import { readStoredAvatar, saveStoredAvatar } from './utils/avatar.js'
 import { playJoin, playLeave, unlockAudio } from './utils/sounds.js'
 import './App.css'
@@ -343,7 +344,10 @@ function App() {
     <main className={`app ${inGame ? 'is-playing' : ''}`}>
       {!inGame ? (
         <header className="site-head">
-          <h1>Draw Game</h1>
+          <h1 className="brand">
+            <SketchdropLogo className="brand-logo" />
+            <span className="brand-name">Sketchdrop</span>
+          </h1>
           <div className={`status-card ${connected ? 'is-online' : 'is-offline'}`}>
             <span className="dot" aria-hidden="true"></span>
             <span>{connected ? 'Connected' : 'Disconnected'}</span>
